@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Slack貼り付け整形ツール</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", "Hiragino Sans", "Meiryo", sans-serif;
+         max-width: 760px; margin: 24px auto; padding: 0 16px; color: #1d1c1d; }
+  h1 { font-size: 18px; }
+  p.note { color: #616061; font-size: 13px; line-height: 1.6; }
+  textarea { width: 100%; height: 200px; box-sizing: border-box; font-family: monospace;
+             font-size: 13px; padding: 10px; border: 1px solid #ccc; border-radius: 6px; }
+  button { font-size: 15px; padding: 10px 20px; margin: 12px 0; cursor: pointer;
+           background: #007a5a; color: #fff; border: none; border-radius: 6px; }
+  button:hover { background: #148567; }
+  #status { margin-left: 12px; font-size: 14px; font-weight: bold; }
+  .preview { border: 1px solid #ddd; border-radius: 6px; padding: 12px 14px; margin-top: 8px;
+             background: #f8f8f8; line-height: 1.7; font-size: 14px; }
+  .preview a { color: #1264a3; text-decoration: underline; }
+  label.sec { display: block; font-weight: bold; margin: 18px 0 4px; }
+</style>
+</head>
+<body>
+  <h1>📋 Slack貼り付け整形ツール</h1>
+  <p class="note">
+    顧客管理システムでコピーした内容を下の枠に貼り付け（Ctrl+V）→「整形してコピー」を押す →
+    Slackのメッセージ欄に普通に貼り付け（Ctrl+V）してください。<br>
+    改行が保たれ、電話番号はタップ発信リンク、住所はGoogleマップリンクになります。
+  </p>
+
+  <label class="sec">① ここに貼り付け</label>
+  <textarea id="input" placeholder="ここに Ctrl+V で貼り付け" autofocus></textarea>
+
+  <button id="btn">② 整形してコピー</button>
+  <span id="status"></span>
+
+  <label class="sec">プレビュー（Slackに貼られる見た目）</label>
+  <div id="preview" class="preview"></div>
+
+<script>
+function esc(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// 入力（タブ区切り「ラベル<TAB>値」）→ { html, text } を生成
+// html はプレビューにもクリップボードにも同じものを使う（＝見た目と貼り付け結果が一致）
+function buildOutput(raw){
+  const lines = raw.replace(/\r/g, '').split('\n');
+  const htmlLines = [];
+  const textLines = [];
+
+  for (const line of lines){
+    if (line.trim() === '') continue;
+    const ti = line.indexOf('\t');
+
+    // タブが無い行（見出しなど）はそのまま1行に
+    if (ti < 0){
+      const t = line.trim();
+      htmlLines.push('<div>' + esc(t) + '</div>');
+      textLines.push(t);
+      continue;
+    }
+
+    const label = line.slice(0, ti).trim();
+    let value = line.slice(ti + 1).trim();
+    let valHtml = esc(value);
+
+    if (/電話|ＴＥＬ|TEL/i.test(label)){
+      // 電話番号 → tel: リンク。先頭の「数字とハイフン」部分のみを番号として扱い、
+      // それ以降のメモ（例: "090-2798-7590 F(25)" の "F(25)"）はリンク外の通常テキストにする。
+      const m = value.match(/^[\d\-‐－―]+/);
+      const phonePart = m ? m[0] : value;
+      const memo = m ? value.slice(m[0].length).trim() : '';
+      const digits = phonePart.replace(/[^\d]/g, '');
+      if (digits.length >= 9){
+        const intl = digits.charAt(0) === '0' ? '+81' + digits.slice(1) : digits;
+        valHtml = '<a href="tel:' + intl + '">' + esc(phonePart) + '</a>'
+                + (memo ? ' ' + esc(memo) : '');
+      }
+    } else if (label.indexOf('住所') >= 0){
+      // 住所 → Googleマップ。「&」を含まない ?q= 形式（&付きはリンクが落ちる原因）
+      const url = 'https://www.google.com/maps?q=' + encodeURIComponent(value);
+      valHtml = '<a href="' + url + '">' + esc(value) + '</a>';
+    } else if (label.indexOf('郵便番号') >= 0){
+      // 「569  -  1132」のような余分な空白を除去
+      value = value.replace(/\s+/g, '').replace(/[‐－―]/g, '-');
+      valHtml = esc(value);
+    }
+
+    htmlLines.push('<div><b>' + esc(label) + '</b>　' + valHtml + '</div>');
+    textLines.push(label + '　' + value);
+  }
+
+  return { html: htmlLines.join(''), text: textLines.join('\n') };
+}
+
+// クリップボードへ。最新の Clipboard API を優先（Chrome/Edgeで同一バイト列が渡るため挙動が統一される）
+async function copyRich(html, text){
+  if (navigator.clipboard && window.ClipboardItem){
+    try {
+      await navigator.clipboard.write([ new ClipboardItem({
+        'text/html':  new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' })
+      }) ]);
+      return true;
+    } catch (e) { /* 古い環境向けにフォールバック */ }
+  }
+  // フォールバック: contenteditable + execCommand
+  const c = document.createElement('div');
+  c.setAttribute('contenteditable', 'true');
+  c.style.position = 'fixed';
+  c.style.left = '-9999px';
+  c.innerHTML = html;
+  document.body.appendChild(c);
+  const range = document.createRange();
+  range.selectNodeContents(c);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  sel.removeAllRanges();
+  document.body.removeChild(c);
+  return ok;
+}
+
+const input = document.getElementById('input');
+const preview = document.getElementById('preview');
+const status = document.getElementById('status');
+
+// 入力のたびにプレビュー更新（クリップボードに入れるHTMLと同一）
+input.addEventListener('input', function(){
+  preview.innerHTML = buildOutput(input.value).html;
+});
+
+document.getElementById('btn').addEventListener('click', async function(){
+  if (!input.value.trim()){
+    status.textContent = '⚠️ 先に貼り付けてください';
+    status.style.color = '#b00';
+    return;
+  }
+  const out = buildOutput(input.value);
+  preview.innerHTML = out.html;               // プレビュー
+  const ok = await copyRich(out.html, out.text); // 同じHTMLをコピー
+  status.textContent = ok ? '✅ コピーしました → Slackに貼り付けてください' : '❌ コピー失敗';
+  status.style.color = ok ? '#007a5a' : '#b00';
+});
+</script>
+</body>
+</html>
