@@ -47,26 +47,46 @@ function esc(s){
 // html はプレビューにもクリップボードにも同じものを使う（＝見た目と貼り付け結果が一致）
 function buildOutput(raw){
   const lines = raw.replace(/\r/g, '').split('\n');
-  const htmlLines = [];
-  const textLines = [];
+
+  // ① 1パス目: 「ラベル<TAB>値」を収集する。
+  //    ・タブが無い行（例:「施主情報」のテーブル見出し）は除去する
+  //    ・施主名カナ／郵便番号は独立行にせず、後段で他の行へ合流させるため保持しておく
+  const entries = [];
+  let kanaValue = '';
+  let zipValue = '';
 
   for (const line of lines){
     if (line.trim() === '') continue;
     const ti = line.indexOf('\t');
-
-    // タブが無い行（見出しなど）はそのまま1行に
-    if (ti < 0){
-      const t = line.trim();
-      htmlLines.push('<div>' + esc(t) + '</div>');
-      textLines.push(t);
-      continue;
-    }
+    if (ti < 0) continue; // 見出し行は除去
 
     const label = line.slice(0, ti).trim();
-    let value = line.slice(ti + 1).trim();
+    const value = line.slice(ti + 1).trim();
+
+    if (label.indexOf('カナ') >= 0){
+      // 施主名のフリガナ → 施主名行に括弧で追記するため保持
+      kanaValue = value;
+      continue;
+    }
+    if (label.indexOf('郵便番号') >= 0){
+      // 郵便番号 → 住所行の前に差し込むため保持。「569  -  1132」等の余分な空白を除去
+      zipValue = value.replace(/\s+/g, '').replace(/[‐－―]/g, '-');
+      continue;
+    }
+    entries.push({ label, value });
+  }
+
+  // ② 2パス目: 出力を生成する
+  const htmlLines = [];
+  const textLines = [];
+
+  for (const { label, value } of entries){
+    let labelOut = label;
     let valHtml = esc(value);
+    let valText = value;
 
     if (/電話|ＴＥＬ|TEL/i.test(label)){
+      labelOut = label.replace(/\d+$/, ''); // 「電話番号1」→「電話番号」
       // 電話番号 → tel: リンク。先頭の「数字とハイフン」部分のみを番号として扱い、
       // それ以降のメモ（例: "090-2798-7590 F(25)" の "F(25)"）はリンク外の通常テキストにする。
       const m = value.match(/^[\d\-‐－―]+/);
@@ -78,18 +98,27 @@ function buildOutput(raw){
         valHtml = '<a href="tel:' + intl + '">' + esc(phonePart) + '</a>'
                 + (memo ? ' ' + esc(memo) : '');
       }
+    } else if (label.indexOf('施主名') >= 0){
+      // 施主名 → フリガナ（カナ）を漢字氏名の後ろに括弧で追記
+      if (kanaValue){
+        valText = value + '（' + kanaValue + '）';
+        valHtml = esc(valText);
+      }
     } else if (label.indexOf('住所') >= 0){
-      // 住所 → Googleマップ。「&」を含まない ?q= 形式（&付きはリンクが落ちる原因）
+      // 住所 → 郵便番号を前置（空白区切り）。住所部分はGoogleマップリンク
+      // 「&」を含まない ?q= 形式（&付きはリンクが落ちる原因）
       const url = 'https://www.google.com/maps?q=' + encodeURIComponent(value);
-      valHtml = '<a href="' + url + '">' + esc(value) + '</a>';
-    } else if (label.indexOf('郵便番号') >= 0){
-      // 「569  -  1132」のような余分な空白を除去
-      value = value.replace(/\s+/g, '').replace(/[‐－―]/g, '-');
-      valHtml = esc(value);
+      const addrHtml = '<a href="' + url + '">' + esc(value) + '</a>';
+      if (zipValue){
+        valHtml = esc(zipValue) + '　' + addrHtml;
+        valText = zipValue + '　' + value;
+      } else {
+        valHtml = addrHtml;
+      }
     }
 
-    htmlLines.push('<div><b>' + esc(label) + '</b>　' + valHtml + '</div>');
-    textLines.push(label + '　' + value);
+    htmlLines.push('<div><b>' + esc(labelOut) + '</b>　' + valHtml + '</div>');
+    textLines.push(labelOut + '　' + valText);
   }
 
   return { html: htmlLines.join(''), text: textLines.join('\n') };
